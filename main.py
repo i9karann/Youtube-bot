@@ -22,7 +22,9 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------
 # BOT CONFIGURATION
 # ---------------------------------------------------------
-BOT_TOKEN = "8782224576:AAE5QddDr6h8eSm7rAhCph7YWho__rDxubA"
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+if not BOT_TOKEN:
+    raise ValueError("BOT_TOKEN environment variable is not set. Please set it before running the bot.")
 
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
