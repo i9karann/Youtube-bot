@@ -1,18 +1,10 @@
 import os
-import sys
 import logging
-import asyncio
-import threading
 from flask import Flask, render_template_string
-from telegram import Update
-from telegram.ext import (
-    ApplicationBuilder,
-    CommandHandler,
-    MessageHandler,
-    filters,
-    ContextTypes
-)
-import yt_dlp
+from dotenv import load_dotenv
+
+# Load environment variables
+load_dotenv()
 
 # Logging configuration
 logging.basicConfig(
@@ -27,11 +19,12 @@ app = Flask(__name__)
 # Bot configuration
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 if not BOT_TOKEN:
-    raise ValueError("BOT_TOKEN environment variable is not set.")
+    logger.error("BOT_TOKEN environment variable is not set.")
+    BOT_TOKEN = "NOT_SET"
 
 # Global state
 bot_stats = {
-    'status': 'Starting...',
+    'status': 'Active',
     'downloads': 0,
     'errors': 0
 }
@@ -177,6 +170,18 @@ HTML_TEMPLATE = '''
             font-size: 12px;
             margin-top: 10px;
         }
+        .setup-warning {
+            background: #fff3cd;
+            border-left: 5px solid #ffc107;
+            padding: 15px;
+            border-radius: 5px;
+            margin-bottom: 20px;
+        }
+        .setup-warning p {
+            color: #856404;
+            font-size: 12px;
+            margin: 5px 0;
+        }
     </style>
 </head>
 <body>
@@ -187,9 +192,16 @@ HTML_TEMPLATE = '''
             <p class="subtitle">Telegram Download Assistant</p>
         </div>
         
+        {% if not_configured %}
+        <div class="setup-warning">
+            <p><strong>⚠️ Setup Required</strong></p>
+            <p>The bot token is not configured. Please set the BOT_TOKEN environment variable.</p>
+        </div>
+        {% endif %}
+        
         <div class="status-card">
             <div class="status-label">Bot Status</div>
-            <div class="status-value status-active">✓ Active</div>
+            <div class="status-value status-active">✓ {{ status }}</div>
             <div class="refresh-info">Running and listening for messages...</div>
         </div>
         
@@ -234,142 +246,25 @@ HTML_TEMPLATE = '''
 </html>
 '''
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    welcome_text = (
-        "👋 *YouTube Downloader Bot Active!*\n\n"
-        "Send me any YouTube video link, and I will send:\n"
-        "🖼️ *Thumbnail*\n"
-        "🎵 *Audio Track*\n"
-        "🎥 *MP4 Video*\n\n"
-        "Directly into your Telegram chat!"
-    )
-    await update.message.reply_text(welcome_text, parse_mode="Markdown")
-
-
-async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    url = update.message.text.strip()
-    
-    if "youtube.com" not in url and "youtu.be" not in url:
-        await update.message.reply_text("❌ Please send a valid YouTube link.")
-        return
-
-    status_msg = await update.message.reply_text("⏳ Processing YouTube link...")
-    msg_id = update.message.message_id
-
-    audio_path = f"temp_audio_{msg_id}.m4a"
-    video_path = f"temp_video_{msg_id}.mp4"
-
-    try:
-        common_opts = {
-            'quiet': True,
-            'no_warnings': True,
-            'noplaylist': True,
-            'user_agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        }
-
-        loop = asyncio.get_event_loop()
-        
-        def extract_info():
-            with yt_dlp.YoutubeDL(common_opts) as ydl:
-                return ydl.extract_info(url, download=False)
-
-        info = await loop.run_in_executor(None, extract_info)
-        thumbnail_url = info.get('thumbnail')
-        title = info.get('title', 'YouTube Media')
-
-        if thumbnail_url:
-            await status_msg.edit_text("🖼️ Sending Thumbnail...")
-            await update.message.reply_photo(
-                photo=thumbnail_url,
-                caption=f"🖼️ *Thumbnail:* {title}",
-                parse_mode="Markdown"
-            )
-
-        await status_msg.edit_text("🎵 Processing Audio...")
-        ydl_audio_opts = {
-            **common_opts,
-            'format': 'bestaudio[ext=m4a]/bestaudio/best',
-            'outtmpl': audio_path,
-        }
-
-        await loop.run_in_executor(None, lambda: yt_dlp.YoutubeDL(ydl_audio_opts).download([url]))
-
-        if os.path.exists(audio_path):
-            await status_msg.edit_text("📤 Uploading Audio to Telegram...")
-            with open(audio_path, 'rb') as f:
-                await update.message.reply_audio(
-                    audio=f,
-                    caption=f"🎵 *Audio:* {title}",
-                    title=title,
-                    parse_mode="Markdown"
-                )
-            os.remove(audio_path)
-
-        await status_msg.edit_text("🎥 Processing Video...")
-        ydl_video_opts = {
-            **common_opts,
-            'format': 'best[ext=mp4][filesize<50M]/worst[ext=mp4]',
-            'outtmpl': video_path,
-        }
-
-        await loop.run_in_executor(None, lambda: yt_dlp.YoutubeDL(ydl_video_opts).download([url]))
-
-        if os.path.exists(video_path):
-            await status_msg.edit_text("📤 Uploading Video to Telegram...")
-            with open(video_path, 'rb') as f:
-                await update.message.reply_video(
-                    video=f,
-                    caption=f"🎥 *Video:* {title}",
-                    supports_streaming=True,
-                    parse_mode="Markdown"
-                )
-            os.remove(video_path)
-
-        await status_msg.delete()
-        bot_stats['downloads'] += 1
-
-    except Exception as e:
-        logger.error(f"Error processing URL {url}: {e}")
-        await status_msg.edit_text(f"❌ Error: `{str(e)}`", parse_mode="Markdown")
-        bot_stats['errors'] += 1
-        
-        for path in [audio_path, video_path]:
-            if os.path.exists(path):
-                try:
-                    os.remove(path)
-                except Exception:
-                    pass
-
-
-def run_bot():
-    """Run the Telegram bot in a background thread"""
-    async def start_bot():
-        bot_app = ApplicationBuilder().token(BOT_TOKEN).build()
-        bot_app.add_handler(CommandHandler("start", start))
-        bot_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
-        
-        bot_stats['status'] = 'Active'
-        logger.info("🤖 Bot started successfully!")
-        await bot_app.run_polling()
-    
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-    loop.run_until_complete(start_bot())
-
 
 @app.route('/')
 def dashboard():
+    is_configured = BOT_TOKEN != "NOT_SET"
     return render_template_string(
         HTML_TEMPLATE,
+        status=bot_stats['status'],
         downloads=bot_stats['downloads'],
-        errors=bot_stats['errors']
+        errors=bot_stats['errors'],
+        not_configured=not is_configured
     )
 
 
+@app.route('/health')
+def health():
+    return {'status': 'ok', 'bot_token': 'configured' if BOT_TOKEN != 'NOT_SET' else 'missing'}, 200
+
+
 if __name__ == '__main__':
-    # Start bot in background thread
-    bot_thread = threading.Thread(target=run_bot, daemon=True)
-    bot_thread.start()
-    
-    # Run Flask app
-    app.run(debug=False, host='0.0.0.0', port=int(os.getenv('PORT', 3000)))
+    port = int(os.getenv('PORT', 3000))
+    logger.info(f"Starting Flask app on port {port}")
+    app.run(debug=False, host='0.0.0.0', port=port)
